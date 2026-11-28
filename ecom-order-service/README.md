@@ -1,37 +1,61 @@
 # E-commerce Order Service
 
-A Spring Boot service built while learning microservices. It calls the companion Inventory Service over HTTP, checks stock, and requests a one-unit quantity reduction.
+A Spring Boot service built while learning microservices. It now uses **Spring Cloud OpenFeign** to call the companion Inventory Service, check stock, and request a one-unit quantity reduction.
 
-> **Work in progress:** the current lookup URL uses `/inventory55/{productId}`. Inventory exposes `/inventory/{productId}`, so this path must be corrected before successful order placement can be tested.
+## Feign update
+
+- `EcomOrderServiceApplication` enables Feign with `@EnableFeignClients`.
+- `client/InventoryClient.java` declares `@FeignClient(name = "inventory-service", url = "http://localhost:8082")`.
+- `getInventory(Long productId)` calls `GET /inventory/{productId}`.
+- `updateInventory(Inventory inventory)` currently calls `POST /inventory`.
+- `OrderService` delegates both HTTP calls to `InventoryClient`.
+- The POM declares Spring Boot `4.0.0`, the Spring Cloud `2025.1.0` BOM, and `spring-cloud-starter-openfeign`, targeting Java 21.
+
+The previous RestClient calls remain commented out for reference. RestClient and RestTemplate beans are still configured and injected, but the active calls use Feign. The old `/inventory55` lookup is no longer active.
 
 ## Service flow
 
 ```mermaid
-flowchart LR
-    Client[Client] -->|GET /order/productId| Order[Order Service :8080]
-    Order -->|GET inventory record| Inventory[Inventory Service :8082]
-    Inventory --> Mongo[(MongoDB)]
-    Order -->|PUT updated quantity| Inventory
+sequenceDiagram
+    actor Client
+    participant Order as Order Service :8080
+    participant Inventory as Inventory Service :8082
+    participant DB as MongoDB
+    Client->>Order: GET /order/101
+    Order->>Inventory: Feign GET /inventory/101
+    Inventory->>DB: findById(101)
+    DB-->>Inventory: Inventory record
+    Inventory-->>Order: productId and quantity
+    alt Stock available
+        Order->>Order: Subtract one from quantity
+        Order->>Inventory: Feign POST /inventory
+        Inventory->>DB: save(updated record)
+        Inventory-->>Order: Product Added
+        Order-->>Client: ORDER PLACED
+    else Stock zero or below
+        Order-->>Client: OUT OF STOCK
+    end
 ```
 
-For an available product, `OrderService` subtracts one from the received quantity, sends the updated record to Inventory, and returns `ORDER PLACED`. For a null response body or a quantity of zero or below, it returns `OUT OF STOCK`. No order record is saved yet.
+For a null inventory body, the service also returns `OUT OF STOCK`. Missing products and failed HTTP calls are error paths rather than guaranteed out-of-stock responses. No order record is saved yet.
+
+The Feign save currently uses Inventory's POST endpoint, which calls `repository.save(...)`. Inventory also exposes a PUT endpoint; aligning the client with that update route is a next step.
 
 ## Run locally
 
 1. Install JDK 21 and configure `JAVA_HOME` and `PATH`.
-2. Configure and start MongoDB and the companion `ecom-inventory-service` on port `8082`.
-3. Correct the lookup path in `src/main/java/com/microservices/ecomorderservice/services/OrderService.java`.
-4. Open a terminal in this service directory and run:
+2. Configure and start MongoDB and the companion `ecom-inventory-service` on port `8082`. See the project overview for the existing MongoDB configuration caveat.
+3. Open a terminal in this service directory and run:
 
 ```powershell
 .\mvnw.cmd spring-boot:run
 ```
 
-On macOS/Linux, use `./mvnw spring-boot:run`. Maven and dependencies may be downloaded on the first run. The POM currently declares Java 21 and Spring Boot `4.2.0`.
+On macOS/Linux, use `./mvnw spring-boot:run`. Maven and dependencies may be downloaded on the first run. The configured dependency versions have not been build-verified here.
 
 ## Endpoint
 
-| Method | URL | Intended response |
+| Method | URL | Normal response |
 | --- | --- | --- |
 | `GET` | `http://localhost:8080/order/{productId}` | `ORDER PLACED` or `OUT OF STOCK` |
 
@@ -43,30 +67,32 @@ Invoke-RestMethod -Method Get -Uri 'http://localhost:8080/order/101'
 Invoke-RestMethod -Method Get -Uri 'http://localhost:8082/inventory/101'
 ```
 
-After fixing the lookup path, a successful order should reduce quantity from `5` to `4`. These are expected results, not a completed runtime verification.
+A successful order should reduce quantity from `5` to `4`. These are expected results, not a completed runtime verification.
 
 ## Code guide
 
 | Location | Purpose |
 | --- | --- |
-| `controller/OrderController.java` | Exposes `/order/{productId}` |
-| `services/OrderService.java` | Looks up inventory and requests the stock update |
+| `EcomOrderServiceApplication.java` | Starts the app and enables Feign clients |
+| `client/InventoryClient.java` | Declares inventory lookup and stock-save HTTP calls |
+| `controller/OrderController.java` | Exposes `/order/{productId}` using a Long product ID |
+| `services/OrderService.java` | Checks quantity and delegates inventory calls to Feign |
 | `dto/Inventory.java` | Receives product ID and quantity from Inventory |
-| `config/Config.java` | Creates HTTP client beans; active calls use `RestClient` |
-| `exception/MyCustomException.java` | Carries a downstream HTTP status |
-| `exception/GlobalExceptionHandler.java` | Maps the custom exception to `Inventory request failed` |
+| `config/Config.java` | Retains the earlier HTTP client beans |
+| `exception/MyCustomException.java` | Custom exception from the earlier implementation |
+| `exception/GlobalExceptionHandler.java` | Handles MyCustomException; active Feign failures are not mapped to it yet |
 | `src/main/resources/application.properties` | Sets service name and port `8080` |
-
-Lookup `4xx` responses use the custom exception handler and preserve the downstream status. Connection failures, `5xx` responses, and stock update failures do not yet have equivalent custom handling.
 
 ## Next steps
 
-- Correct the Inventory lookup URL and externalize the base URL.
-- Move order creation to `POST`, since it changes state.
+- Add consistent Feign error handling and HTTP timeouts.
+- Align the stock-save call with Inventory's PUT update endpoint.
+- Externalize the Inventory base URL.
+- Move order creation to POST, since it changes state.
 - Persist orders and return an order ID.
 - Move stock decrement into an atomic operation owned by Inventory.
-- Add request validation, HTTP timeouts, and focused behavior tests.
+- Add request validation and focused behavior tests.
 
-Run the existing context-load test with `.\mvnw.cmd test`. It does not cover the order flow. Builds and runtime behavior were not verified during documentation preparation because Java was unavailable on `PATH` and `JAVA_HOME` was unset.
+Run the existing context-load test with `.\mvnw.cmd test`. It does not cover the order flow. Builds and runtime behavior were not verified during this documentation update because Java was unavailable on PATH and JAVA_HOME was unset.
 
-The companion Inventory Service's README contains the full project overview, sequence diagram, inventory API reference, configuration notes, and learning roadmap. The current workspace stores both services in sibling directories; the GitHub layout is still pending.
+The root README and the companion Inventory Service README contain the complete project overview, inventory API reference, configuration notes, and learning roadmap.

@@ -2,16 +2,16 @@
 
 Learning microservices by building a small e-commerce backend with **Java, Spring Boot, and MongoDB**. The project currently contains an Inventory Service and an Order Service that communicate over HTTP.
 
-> **Work in progress:** this repository documents the implementation so far, including unfinished behavior and known issues. The order-to-inventory lookup currently needs a URL correction before the happy path can work.
+> **Work in progress:** this repository documents the implementation so far, including unfinished behavior and known issues. Order now communicates with Inventory through Spring Cloud OpenFeign.
 
 ## What I am learning
 
 - Splitting a backend into services with separate responsibilities.
 - Building REST endpoints with controllers and service classes.
 - Persisting inventory through Spring Data MongoDB repositories.
-- Calling another service with Spring's `RestClient`.
+- Calling another service through a declarative Spring Cloud OpenFeign interface.
 - Mapping JSON responses into a DTO.
-- Handling downstream HTTP errors with a custom exception and `@RestControllerAdvice`.
+- Exploring downstream HTTP errors and custom exception handling; the earlier custom handler is not yet wired into Feign.
 - Understanding why stock updates need extra care when requests run concurrently.
 
 ## Services at a glance
@@ -42,7 +42,7 @@ Inventory owns stock data. Order receives an inventory DTO over HTTP and asks In
 
 ### Intended order flow
 
-The sequence below describes the happy path **after correcting the lookup URL** in `OrderService.java` from `/inventory55/{productId}` to `/inventory/{productId}`.
+The sequence below describes the current happy-path logic. `@EnableFeignClients` enables client discovery, and `InventoryClient` declares the HTTP routes with `@FeignClient`, `@GetMapping`, and `@PostMapping`.
 
 ```mermaid
 sequenceDiagram
@@ -58,9 +58,9 @@ sequenceDiagram
     Inventory-->>Order: productId and quantity
     alt Quantity greater than zero
         Order->>Order: Subtract one from quantity
-        Order->>Inventory: PUT /inventory with updated record
+        Order->>Inventory: POST /inventory with updated record via Feign
         Inventory->>DB: save(updated record)
-        Inventory-->>Order: Product Updated
+        Inventory-->>Order: Product Added
         Order-->>Client: ORDER PLACED
     else Quantity zero or below
         Order-->>Client: OUT OF STOCK
@@ -71,24 +71,25 @@ sequenceDiagram
 
 ### Current error-handling flow
 
-The lookup currently requests `/inventory55/{productId}`, which has no matching controller route. A downstream `4xx` response triggers `MyCustomException`; `GlobalExceptionHandler` returns the same HTTP status with the body `Inventory request failed`.
+The active Feign lookup requests `/inventory/{productId}`. The old `RestClient` code, including its `/inventory55` typo and custom `4xx` mapping, remains commented out in `OrderService`.
 
-That custom mapping applies to the inventory lookup's `4xx` responses. Connection failures, downstream `5xx` responses, and failures during the stock update do not have equivalent custom handling yet.
+`MyCustomException` and `GlobalExceptionHandler` remain in the project, but the active Feign calls do not explicitly map failures to that exception. Consistent handling for Feign errors, connection failures, and stock update failures is still a next step.
 
 ## Technology used
 
 | Component | Current source configuration |
 | --- | --- |
 | Java | `21` |
-| Spring Boot | `4.2.0` in both POM files |
+| Spring Boot | Inventory: `4.2.0`; Order: `4.0.0` |
+| Spring Cloud | Order imports the `2025.1.0` dependency BOM |
 | Web | Spring MVC |
-| HTTP client | `RestClient` for active service calls |
+| HTTP client | Spring Cloud OpenFeign for active service calls |
 | Persistence | Spring Data MongoDB in Inventory |
 | Boilerplate reduction | Lombok in Inventory |
 | Build | Maven Wrapper in each service |
 | Tests | A generated Spring Boot context-load test per service |
 
-A `RestTemplate` bean is also configured and injected into Order, but the current request flow uses `RestClient`.
+`RestTemplate` and `RestClient` beans are still configured and injected into Order, but the current request flow uses `InventoryClient`. The version values above describe the POM files; build compatibility has not been verified here.
 
 ## Project structure
 
@@ -115,6 +116,7 @@ projects/
     `-- src/
         |-- main/java/com/microservices/ecomorderservice/
         |   |-- config/Config.java
+        |   |-- client/InventoryClient.java
         |   |-- controller/OrderController.java
         |   |-- services/OrderService.java
         |   |-- dto/Inventory.java
@@ -125,7 +127,7 @@ projects/
         `-- test/java/...
 ```
 
-Within Inventory, requests follow **Controller → Service → Repository → MongoDB**. Within Order, requests follow **Controller → Service → RestClient → Inventory Service**.
+Within Inventory, requests follow **Controller → Service → Repository → MongoDB**. Within Order, requests follow **Controller → Service → InventoryClient (Feign) → Inventory Service**.
 
 ## Run locally
 
@@ -171,7 +173,7 @@ Open another terminal in `ecom-order-service`:
 .\mvnw.cmd spring-boot:run
 ```
 
-On macOS/Linux, use `./mvnw spring-boot:run` in each directory. Correct the lookup path described above before testing a successful order.
+On macOS/Linux, use `./mvnw spring-boot:run` in each directory.
 
 ## API reference
 
@@ -181,7 +183,7 @@ On macOS/Linux, use `./mvnw spring-boot:run` in each directory. Correct the look
 | Inventory | `GET` | `/inventory/{productId}` | None | Inventory JSON when found |
 | Inventory | `PUT` | `/inventory` | Inventory JSON | `Product Updated` |
 | Inventory | `DELETE` | `/inventory/{productId}` | None | `Product Deleted` |
-| Order | `GET` | `/order/{productId}` | None | Intended: `ORDER PLACED` or `OUT OF STOCK`; currently the lookup hits an incorrect route |
+| Order | `GET` | `/order/{productId}` | None | `ORDER PLACED` or `OUT OF STOCK` on the normal response path |
 
 Inventory JSON:
 
@@ -206,7 +208,7 @@ Invoke-RestMethod -Method Post -Uri 'http://localhost:8082/inventory' -ContentTy
 Invoke-RestMethod -Method Get -Uri 'http://localhost:8082/inventory/101'
 ```
 
-After correcting the Order lookup URL and starting Order:
+After starting Order:
 
 ```powershell
 # Order one unit. Expected text: ORDER PLACED.
@@ -232,13 +234,15 @@ These are manual verification steps and expected outcomes, not a report of a com
 - [x] Two independently configured Spring Boot services.
 - [x] Inventory CRUD endpoints and a MongoDB repository.
 - [x] Inventory model and a separate Order-side inventory DTO.
-- [x] HTTP lookup and update calls using `RestClient`.
+- [x] HTTP lookup and stock-save calls using Spring Cloud OpenFeign.
 - [x] Logic to reduce available stock by one.
-- [x] A custom handler for inventory lookup `4xx` responses.
+- [x] A custom exception handler from the earlier RestClient implementation; Feign integration is pending.
 
 ### Next learning milestones
 
-- [ ] Correct `/inventory55/{productId}` and verify MongoDB configuration.
+- [x] Replace the active `/inventory55/{productId}` lookup with Feign's `/inventory/{productId}` mapping.
+- [ ] Verify MongoDB configuration and the configured Spring dependency versions.
+- [ ] Align the Feign stock-save mapping with Inventory's `PUT` update route; it currently uses `POST`, which also saves the record but returns `Product Added`.
 - [ ] Return a clear `404` for a missing product; `Optional.get()` currently throws when it is absent.
 - [ ] Validate product IDs and quantities, including negative stock.
 - [ ] Use `POST` for order creation; the current `GET` endpoint changes stock.
@@ -265,4 +269,4 @@ This README was checked against the source. Build and runtime behavior were not 
 
 Both services already include `.gitignore` rules for Maven `target/` output and IDE files. Keep source, POM files, Maven Wrapper scripts, and `.mvn/wrapper/maven-wrapper.properties` when publishing. Keep credentials and local secrets out of Git.
 
-The final repository layout and remote will be chosen when the GitHub repository link is provided. No repository URL is assumed here.
+Repository: [Santhosh6466/microservices](https://github.com/Santhosh6466/microservices). Both services are included in separate folders, with the project overview in the root README.
