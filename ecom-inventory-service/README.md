@@ -1,144 +1,67 @@
 # E-commerce Microservices — Learning Project
 
-Learning microservices by building a small e-commerce backend with **Java, Spring Boot, and MongoDB**. The project currently contains an Inventory Service and an Order Service that communicate over HTTP.
+A work-in-progress e-commerce backend built with Java 21, Spring Boot, MongoDB, Spring Cloud OpenFeign, and Eureka. Inventory owns product stock; Order looks up Inventory by service name and requests a one-unit stock reduction.
 
-> **Work in progress:** this repository documents the implementation so far, including unfinished behavior and known issues. Order now communicates with Inventory through Spring Cloud OpenFeign.
+## Services and architecture
 
-## What I am learning
-
-- Splitting a backend into services with separate responsibilities.
-- Building REST endpoints with controllers and service classes.
-- Persisting inventory through Spring Data MongoDB repositories.
-- Calling another service through a declarative Spring Cloud OpenFeign interface.
-- Mapping JSON responses into a DTO.
-- Exploring downstream HTTP errors and custom exception handling; the earlier custom handler is not yet wired into Feign.
-- Understanding why stock updates need extra care when requests run concurrently.
-
-## Services at a glance
-
-| Service | Port | Responsibility | Storage |
-| --- | --- | --- | --- |
-| `ecom-inventory-service` | `8082` | Add, look up, update, and delete product stock | MongoDB |
-| `ecom-order-service` | `8080` | Check stock and request a one-unit stock reduction | No order database yet |
-
-Each service is a separate Spring Boot application with its own Maven build. There is no shared parent build or API gateway in the current source.
-
-## Architecture
+| Service | Port | Responsibility |
+| --- | --- | --- |
+| `eureka-server` | `8761` | Service registry and dashboard |
+| `ecom-inventory-service` | `8082` | Inventory CRUD backed by MongoDB |
+| `ecom-order-service` | `8080` | Check stock and request a stock update through Feign |
 
 ```mermaid
 flowchart LR
-    Client[Client / Postman]
-    Order[Order Service :8080]
-    Inventory[Inventory Service :8082]
-    Mongo[(MongoDB :27017)]
-
-    Client -->|GET /order/productId| Order
-    Client -->|Inventory CRUD /inventory| Inventory
-    Order -->|HTTP lookup and stock update| Inventory
-    Inventory -->|Spring Data MongoDB| Mongo
+    Client -->|GET /order/productId| Order[Order :8080]
+    Order -->|Resolve inventory service| Eureka[Eureka :8761]
+    Inventory[Inventory :8082] -->|Register| Eureka
+    Order -->|Register| Eureka
+    Order -->|Feign HTTP lookup and save| Inventory
+    Inventory --> Mongo[(MongoDB :27017)]
 ```
 
-Inventory owns stock data. Order receives an inventory DTO over HTTP and asks Inventory to save the changed quantity; it does not connect directly to MongoDB.
+Each application has its own Maven build. Order uses `@EnableFeignClients` and `@FeignClient(name = "ecom-inventory-service", configuration = customFeignConfig.class)`. The client has no fixed URL; the intended flow uses Eureka discovery. Verify the load-balancer dependency and successful Inventory registration before testing orders.
 
-### Intended order flow
+## Latest changes
 
-The sequence below describes the current happy-path logic. `@EnableFeignClients` enables client discovery, and `InventoryClient` declares the HTTP routes with `@FeignClient`, `@GetMapping`, and `@PostMapping`.
+- Added the Eureka client dependency to Inventory and Order.
+- Changed the Feign client to address Inventory by its registered service name.
+- Enabled Order registry registration, registry fetching, and discovery debug logging.
+- Added a standalone Eureka server with `@EnableEurekaServer`, running on port 8761.
+- Configured full Feign logging, a custom error decoder, and a retryer with a 1-second initial interval, a 3-second maximum interval, and 3 maximum attempts for retryable failures.
 
-```mermaid
-sequenceDiagram
-    actor Client
-    participant Order as Order Service :8080
-    participant Inventory as Inventory Service :8082
-    participant DB as MongoDB
+## Source configuration
 
-    Client->>Order: GET /order/101
-    Order->>Inventory: GET /inventory/101
-    Inventory->>DB: findById(101)
-    DB-->>Inventory: Inventory record
-    Inventory-->>Order: productId and quantity
-    alt Quantity greater than zero
-        Order->>Order: Subtract one from quantity
-        Order->>Inventory: POST /inventory with updated record via Feign
-        Inventory->>DB: save(updated record)
-        Inventory-->>Order: Product Added
-        Order-->>Client: ORDER PLACED
-    else Quantity zero or below
-        Order-->>Client: OUT OF STOCK
-    end
-```
+| Component | Inventory | Order | Eureka |
+| --- | --- | --- | --- |
+| Java | 21 | 21 | 21 |
+| Spring Boot | 4.2.0 | 4.0.0 | 4.2.0 |
+| Spring Cloud BOM | 2026.0.0 | 2025.1.0 | 2026.0.0 |
 
-`ORDER PLACED` currently means the inventory update completed. The application does not yet create an order record, order ID, payment, or shipment.
+These values describe the POM files. Dependency resolution and compatibility have not been verified. Order currently declares the Eureka client dependency twice.
 
-### Current error-handling flow
-
-The active Feign lookup requests `/inventory/{productId}`. The old `RestClient` code, including its `/inventory55` typo and custom `4xx` mapping, remains commented out in `OrderService`.
-
-`MyCustomException` and `GlobalExceptionHandler` remain in the project, but the active Feign calls do not explicitly map failures to that exception. Consistent handling for Feign errors, connection failures, and stock update failures is still a next step.
-
-## Technology used
-
-| Component | Current source configuration |
-| --- | --- |
-| Java | `21` |
-| Spring Boot | Inventory: `4.2.0`; Order: `4.0.0` |
-| Spring Cloud | Order imports the `2025.1.0` dependency BOM |
-| Web | Spring MVC |
-| HTTP client | Spring Cloud OpenFeign for active service calls |
-| Persistence | Spring Data MongoDB in Inventory |
-| Boilerplate reduction | Lombok in Inventory |
-| Build | Maven Wrapper in each service |
-| Tests | A generated Spring Boot context-load test per service |
-
-`RestTemplate` and `RestClient` beans are still configured and injected into Order, but the current request flow uses `InventoryClient`. The version values above describe the POM files; build compatibility has not been verified here.
-
-## Project structure
-
-The current local workspace uses two sibling directories:
+Repository layout:
 
 ```text
-projects/
+microservices/
+|-- README.md
 |-- ecom-inventory-service/
-|   |-- README.md
 |   |-- pom.xml
 |   |-- mvnw / mvnw.cmd
-|   `-- src/
-|       |-- main/java/com/microservices/ecominventoryservice/
-|       |   |-- controller/InventoryController.java
-|       |   |-- service/InventoryService.java
-|       |   |-- Repository/InventoryRepository.java
-|       |   `-- model/Inventory.java
-|       |-- main/resources/application.properties
-|       `-- test/java/...
-`-- ecom-order-service/
-    |-- README.md
+|   `-- src/  # controller, service, Repository, model
+|-- ecom-order-service/
+|   |-- pom.xml
+|   |-- mvnw / mvnw.cmd
+|   `-- src/  # controller, services, client, config, dto, exception
+`-- eureka-server/
     |-- pom.xml
     |-- mvnw / mvnw.cmd
     `-- src/
-        |-- main/java/com/microservices/ecomorderservice/
-        |   |-- config/Config.java
-        |   |-- client/InventoryClient.java
-        |   |-- controller/OrderController.java
-        |   |-- services/OrderService.java
-        |   |-- dto/Inventory.java
-        |   `-- exception/
-        |       |-- MyCustomException.java
-        |       `-- GlobalExceptionHandler.java
-        |-- main/resources/application.properties
-        `-- test/java/...
 ```
-
-Within Inventory, requests follow **Controller → Service → Repository → MongoDB**. Within Order, requests follow **Controller → Service → InventoryClient (Feign) → Inventory Service**.
 
 ## Run locally
 
-### 1. Prerequisites
-
-- JDK 21, with `JAVA_HOME` set and Java available on `PATH`.
-- A running local MongoDB instance on port `27017`.
-- Both service directories for the complete flow.
-- Network access on the first Maven Wrapper run to download Maven and dependencies.
-
-### 2. Review configuration
+Prerequisites: JDK 21 with a valid `JAVA_HOME`, MongoDB on port 27017, and network access for Maven dependencies.
 
 Inventory currently contains:
 
@@ -148,110 +71,97 @@ server.port=8082
 spring.data.mongodb.uri=mongodb://localhost:27017/microservices/inventory
 ```
 
-Order currently contains:
+The MongoDB URI needs verification: `microservices/inventory` has two path segments. Confirm the database name and MongoDB property supported by the configured Spring Boot version. Collections are selected by model mapping rather than a second database path segment.
+
+Eureka runs with:
 
 ```properties
-spring.application.name=ecom-order-service
-server.port=8080
+spring.application.name=eureka-server
+server.port=8761
+eureka.client.register-with-eureka=false
+eureka.client.fetch-registry=false
+eureka.instance.hostname=localhost
 ```
 
-**MongoDB configuration needs verification:** the checked-in URI has two path segments, `microservices/inventory`. Confirm the intended database and the MongoDB property supported by the configured Spring Boot version before treating this as a working connection. A collection is selected through MongoDB mapping, rather than appended as a second database path segment. `InventoryRepository` supplies the persistence operations for the `Inventory` model.
+Order runs on port 8080, with registration and registry fetching enabled. No explicit registry URL is checked in. For an explicit local registry address, supply this property to both clients:
 
-### 3. Start Inventory
+```properties
+eureka.client.service-url.defaultZone=http://localhost:8761/eureka/
+```
 
-Open a terminal in `ecom-inventory-service`:
+Start each application in a separate PowerShell terminal, in this order:
 
 ```powershell
+# From eureka-server
+.\mvnw.cmd spring-boot:run
+
+# From ecom-inventory-service
+.\mvnw.cmd spring-boot:run
+
+# From ecom-order-service
 .\mvnw.cmd spring-boot:run
 ```
 
-### 4. Start Order
-
-Open another terminal in `ecom-order-service`:
-
-```powershell
-.\mvnw.cmd spring-boot:run
-```
-
-On macOS/Linux, use `./mvnw spring-boot:run` in each directory.
+On macOS/Linux use `./mvnw spring-boot:run`. Open [the local Eureka dashboard](http://localhost:8761) and wait for both clients to register before placing an order.
 
 ## API reference
 
-| Service | Method | Path | Request body | Current result |
+| Service | Method | Path | Body | Normal result |
 | --- | --- | --- | --- | --- |
-| Inventory | `POST` | `/inventory` | Inventory JSON | `Product Added` |
-| Inventory | `GET` | `/inventory/{productId}` | None | Inventory JSON when found |
-| Inventory | `PUT` | `/inventory` | Inventory JSON | `Product Updated` |
-| Inventory | `DELETE` | `/inventory/{productId}` | None | `Product Deleted` |
-| Order | `GET` | `/order/{productId}` | None | `ORDER PLACED` or `OUT OF STOCK` on the normal response path |
+| Inventory | POST | `/inventory` | Inventory JSON | `Product Added` |
+| Inventory | GET | `/inventory/{productId}` | None | Inventory JSON |
+| Inventory | PUT | `/inventory` | Inventory JSON | `Product Updated` |
+| Inventory | DELETE | `/inventory/{productId}` | None | `Product Deleted` |
+| Order | GET | `/order/{productId}` | None | `ORDER PLACED` or `OUT OF STOCK` |
 
 Inventory JSON:
 
 ```json
-{
-  "productId": 101,
-  "quantity": 5
-}
+{"productId":101,"quantity":5}
 ```
 
-`POST` and `PUT` both call `repository.save(...)`: they currently share save/upsert behavior and do not enforce separate create-only or update-only rules. These controllers use default success statuses; explicit creation responses have not been added.
+Order fetches the inventory record. A null response or quantity at or below zero returns `OUT OF STOCK`. Otherwise, it subtracts one, saves through Feign's `POST /inventory`, and returns `ORDER PLACED`. No order record, payment, or shipment is created. Inventory POST and PUT both call `repository.save(...)`, so both currently have save/upsert behavior.
 
-### Try the flow with PowerShell
+### Manual example
 
-After confirming MongoDB configuration and starting Inventory:
+After resolving the configuration issues and starting all applications:
 
 ```powershell
-# Create stock for product 101.
 Invoke-RestMethod -Method Post -Uri 'http://localhost:8082/inventory' -ContentType 'application/json' -Body '{"productId":101,"quantity":5}'
-
-# Read the inventory record.
-Invoke-RestMethod -Method Get -Uri 'http://localhost:8082/inventory/101'
-```
-
-After starting Order:
-
-```powershell
-# Order one unit. Expected text: ORDER PLACED.
 Invoke-RestMethod -Method Get -Uri 'http://localhost:8080/order/101'
-
-# Expected quantity after one successful order: 4.
+# Expected after one successful order: quantity 4
 Invoke-RestMethod -Method Get -Uri 'http://localhost:8082/inventory/101'
 
-# Set stock to zero and try again. Expected text: OUT OF STOCK.
 Invoke-RestMethod -Method Put -Uri 'http://localhost:8082/inventory' -ContentType 'application/json' -Body '{"productId":101,"quantity":0}'
+# Expected: OUT OF STOCK
 Invoke-RestMethod -Method Get -Uri 'http://localhost:8080/order/101'
 
-# Remove the example record.
 Invoke-RestMethod -Method Delete -Uri 'http://localhost:8082/inventory/101'
 ```
 
-These are manual verification steps and expected outcomes, not a report of a completed end-to-end test.
+These are expected outcomes, not results of an end-to-end test.
 
-## Current progress and next steps
+## Error handling and known limitations
 
-### Implemented in source
+- `CustomErrorDecoder` maps downstream 404 to `ProductNotFoundException("Product not found")` and downstream 500 to the same exception with `"Product service internal error"`. The global handler returns HTTP 404 for both; preserving server errors is still a next step.
+- Other downstream HTTP statuses use Feign's default decoder.
+- Inventory calls `Optional.get()` for missing records, so a missing product does not yet have an explicit Inventory 404 response.
+- The old RestClient flow is commented out. RestTemplate and RestClient beans and injections remain; active calls use Feign.
+- Stock reduction is a separate read and save, which can lose updates under concurrent orders.
+- GET currently changes stock. Order creation should move to POST.
+- Retry behavior needs idempotency review before relying on stock-changing requests.
+- Product IDs and quantities lack input validation.
+- Full Feign logging includes request and response details; adjust it before handling sensitive payloads.
 
-- [x] Two independently configured Spring Boot services.
-- [x] Inventory CRUD endpoints and a MongoDB repository.
-- [x] Inventory model and a separate Order-side inventory DTO.
-- [x] HTTP lookup and stock-save calls using Spring Cloud OpenFeign.
-- [x] Logic to reduce available stock by one.
-- [x] A custom exception handler from the earlier RestClient implementation; Feign integration is pending.
+## Next learning milestones
 
-### Next learning milestones
-
-- [x] Replace the active `/inventory55/{productId}` lookup with Feign's `/inventory/{productId}` mapping.
-- [ ] Verify MongoDB configuration and the configured Spring dependency versions.
-- [ ] Align the Feign stock-save mapping with Inventory's `PUT` update route; it currently uses `POST`, which also saves the record but returns `Product Added`.
-- [ ] Return a clear `404` for a missing product; `Optional.get()` currently throws when it is absent.
-- [ ] Validate product IDs and quantities, including negative stock.
-- [ ] Use `POST` for order creation; the current `GET` endpoint changes stock.
-- [ ] Add order persistence, an order ID, and an order request/response model.
-- [ ] Make stock decrement atomic within Inventory. The current separate read and write can lose updates when orders arrive together.
-- [ ] Configure the Inventory base URL outside Java code.
-- [ ] Add HTTP timeouts and consistent downstream failure handling. Define idempotency before retrying stock-changing requests.
-- [ ] Add focused tests for available stock, zero stock, missing products, and downstream failures.
-- [ ] Explore Docker Compose, an API gateway, service discovery, and observability as later steps.
+- Verify dependency versions, MongoDB settings, discovery registration, and Feign load balancing.
+- Remove the duplicate Eureka client dependency from Order.
+- Align the Feign stock update with Inventory's PUT route.
+- Return clear missing-product errors and preserve downstream server-error status.
+- Add atomic stock decrement, input validation, order persistence, and idempotency.
+- Add focused tests for available stock, zero stock, missing products, and downstream failures.
+- Explore Docker Compose, an API gateway, and observability.
 
 ## Tests and verification
 
@@ -261,12 +171,8 @@ Run from each service directory:
 .\mvnw.cmd test
 ```
 
-The current tests only load each application context; they do not verify endpoint behavior or communication between services. Inventory context startup may require valid MongoDB configuration.
+The existing tests load application contexts; they do not verify endpoint behavior or cross-service communication. During the December 10, 2026 documentation update, the Inventory Maven Wrapper test command stopped before running tests because `JAVA_HOME` was not configured correctly. Build and runtime behavior remain unverified.
 
-This README was checked against the source. Build and runtime behavior were not verified during documentation preparation because Java was unavailable on the terminal's `PATH` and `JAVA_HOME` was unset.
+Generated `target/` output and IDE files are excluded from publication. Source, POM files, Maven Wrapper scripts, and wrapper properties are included.
 
-## GitHub preparation
-
-Both services already include `.gitignore` rules for Maven `target/` output and IDE files. Keep source, POM files, Maven Wrapper scripts, and `.mvn/wrapper/maven-wrapper.properties` when publishing. Keep credentials and local secrets out of Git.
-
-Repository: [Santhosh6466/microservices](https://github.com/Santhosh6466/microservices). Both services are included in separate folders, with the project overview in the root README.
+Repository: [Santhosh6466/microservices](https://github.com/Santhosh6466/microservices).

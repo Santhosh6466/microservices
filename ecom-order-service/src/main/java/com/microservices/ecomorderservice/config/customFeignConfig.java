@@ -17,7 +17,7 @@ public class customFeignConfig {
     public Retryer retryer() {
         return new Retryer.Default(
                 1000,  // Initial interval: 1 second
-                3000,  // Maximum interval: 3 seconds
+                3000,  // Maximum interval  : 3 seconds
                 3      // Maximum attempts
         );
     }
