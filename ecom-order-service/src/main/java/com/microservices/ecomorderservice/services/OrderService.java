@@ -16,33 +16,26 @@ public class OrderService {
     private final RestTemplate restTemplate;
     private final RestClient restClient;
     private final InventoryClient inventoryClient;
+    private final InventoryService inventoryService;
 
-    public OrderService(RestTemplate restTemplate, RestClient restClient, InventoryClient inventoryClient) {
+    public OrderService(RestTemplate restTemplate, RestClient restClient, InventoryClient inventoryClient, InventoryService inventoryService) {
         this.restTemplate = restTemplate;
         this.restClient = restClient;
         this.inventoryClient = inventoryClient;
+        this.inventoryService = inventoryService;
     }
 
-    public String placeOrder(Long productId) {
-
-//        ResponseEntity<Inventory> entity = restClient.get()
-//                .uri("http://localhost:8082/inventory55/{productId}", productId)
-//                .retrieve()
-//                .onStatus(HttpStatusCode::is4xxClientError, (request, response) -> {
-//                    throw new MyCustomException(response.getStatusCode(), response.getHeaders());
-//                })
-//                .toEntity(Inventory.class);
 
 
+    public String placeOrder(Long productId){
 
-        Inventory inventory = inventoryClient.getInventory(productId);
-        if (inventory == null || inventory.getQuantity() <= 0) {
-            return "OUT OF STOCK";
-        }
-
+        Inventory inventory = inventoryService.getInventory(productId);
+        int quantity = inventory.getQuantity();
         updateInventory(inventory);
-        return "ORDER PLACED";
 
+        return  quantity>0?
+                "Order Placed Successfully":
+                "Product Out Of Stock";
     }
 
     private void updateInventory(Inventory inventory){
