@@ -1,6 +1,6 @@
 # E-commerce Microservices
 
-An e-commerce microservices project built with Java 21, Spring Boot, Spring Cloud, MongoDB, Netflix Eureka, OpenFeign, Spring Cloud Gateway, and Spring Retry.
+An e-commerce microservices project built with Java 21, Spring Boot, Spring Cloud, MongoDB, Netflix Eureka, OpenFeign, Spring Cloud Gateway, Spring Retry, and Resilience4j.
 
 ## Architecture
 
@@ -8,7 +8,7 @@ An e-commerce microservices project built with Java 21, Spring Boot, Spring Clou
 | --- | ---: | --- |
 | `eureka-server` | `8761` | Service registry and Eureka dashboard |
 | `ecom-api-gateway` | `9090` | Reactive Spring Cloud Gateway routing `/order/**` and `/inventory/**` via Eureka |
-| `ecom-order-service` | `8081` | Places orders and communicates with Inventory using OpenFeign + Spring Retry |
+| `ecom-order-service` | `8081` | Places orders and calls Inventory using OpenFeign, Spring Retry, and Resilience4j Rate Limiter |
 | `ecom-inventory-service` | `8082` | Inventory CRUD service backed by MongoDB |
 | MongoDB | `27017` | Persistence for inventory documents (`microservices/inventory`) |
 
@@ -18,7 +18,7 @@ flowchart LR
     Gateway -->|"lb://ecom-order-service"| Order["Order Service :8081"]
     Gateway -->|"lb://ecom-inventory-service"| Inventory["Inventory Service :8082"]
     Gateway -.->|Discovery| Eureka["Eureka Server :8761"]
-    Order -->|"OpenFeign + Spring Retry"| Inventory
+    Order -->|"OpenFeign + Retry + RateLimiter"| Inventory
     Order -.->|Register / Fetch| Eureka
     Inventory -.->|Register / Fetch| Eureka
     Inventory --> Mongo[(MongoDB :27017)]
@@ -26,10 +26,15 @@ flowchart LR
 
 ## What's New
 
+- **Resilience4j Rate Limiter (`ecom-order-service`)**:
+  - Added `resilience4j-spring-boot4` (`2.4.0`), `spring-boot-starter-aspectj`, and `spring-boot-starter-actuator`.
+  - Applied `@RateLimiter(name = "inventoryService", fallbackMethod = "fallbackMethod")` on `InventoryService.getInventory(Long productId)`.
+  - Configured limit: `2` requests per `10s` with `timeout-duration=0`; when exceeded (or on failure), `fallbackMethod` returns `new Inventory(productId, 0)`.
+- **Order Service Cleanup**: Removed unused `RestTemplate` and `RestClient` fields from `OrderService`.
 - **API Gateway (`ecom-api-gateway`)**: Added Spring Cloud Gateway (WebFlux) on port `9090` with Eureka-backed load-balanced routes:
   - `/order/**` → `lb://ecom-order-service`
   - `/inventory/**` → `lb://ecom-inventory-service`
-- **Spring Retry in Order Service**: Added `spring-retry` (`2.0.13`) and `aspectjweaver`, enabled `@EnableRetry` on `EcomOrderServiceApplication`, and added `InventoryService.getInventory(Long productId)` with `@Retryable(retryFor = RuntimeException.class, maxAttempts = 3, backoff = @Backoff(delay = 2000))`.
+- **Spring Retry in Order Service**: Added `spring-retry` (`2.0.13`) and `aspectjweaver`, enabled `@EnableRetry` on `EcomOrderServiceApplication`, and configured `@Retryable(retryFor = RuntimeException.class, maxAttempts = 3, backoff = @Backoff(delay = 2000))` on `InventoryService.getInventory`.
 - **Order Endpoint & Port Update**: Updated `OrderController` to `@PostMapping("/{productId}")` and moved `ecom-order-service` from port `8080` to `8081`.
 - **Eureka Client Configuration**: Explicitly configured `eureka.client.service-url.defaultZone=http://localhost:8761/eureka/` and `eureka.instance.prefer-ip-address=true` across both `ecom-order-service` and `ecom-inventory-service`.
 
@@ -37,12 +42,12 @@ flowchart LR
 
 ## Versions
 
-| Module | Java | Spring Boot | Spring Cloud BOM |
-| --- | ---: | ---: | ---: |
-| `eureka-server` | 21 | 4.2.0 | 2026.0.0 |
-| `ecom-api-gateway` | 21 | 4.2.1 | 2026.0.1 |
-| `ecom-inventory-service` | 21 | 4.2.0 | 2026.0.0 |
-| `ecom-order-service` | 21 | 4.0.0 | 2025.1.0 |
+| Module | Java | Spring Boot | Spring Cloud BOM | Extra |
+| --- | ---: | ---: | ---: | --- |
+| `eureka-server` | 21 | 4.2.0 | 2026.0.0 | — |
+| `ecom-api-gateway` | 21 | 4.2.1 | 2026.0.1 | WebFlux Gateway |
+| `ecom-inventory-service` | 21 | 4.2.0 | 2026.0.0 | MongoDB, Lombok |
+| `ecom-order-service` | 21 | 4.0.0 | 2025.1.0 | OpenFeign, Spring Retry `2.0.13`, Resilience4j `2.4.0`, Actuator |
 
 ## Repository Structure
 
