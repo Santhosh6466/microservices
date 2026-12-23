@@ -10,17 +10,11 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
 
 @Service
-@SuppressWarnings("removal")
 public class OrderService {
-
-    private final RestTemplate restTemplate;
-    private final RestClient restClient;
     private final InventoryClient inventoryClient;
     private final InventoryService inventoryService;
 
     public OrderService(RestTemplate restTemplate, RestClient restClient, InventoryClient inventoryClient, InventoryService inventoryService) {
-        this.restTemplate = restTemplate;
-        this.restClient = restClient;
         this.inventoryClient = inventoryClient;
         this.inventoryService = inventoryService;
     }
