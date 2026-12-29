@@ -1,16 +1,18 @@
-# E-commerce Microservices
+# E-commerce Microservices Demo
 
-An e-commerce microservices project built with Java 21, Spring Boot, Spring Cloud, MongoDB, Netflix Eureka, OpenFeign, Spring Cloud Gateway, Spring Retry, and Resilience4j.
+A complete demonstration of core microservices patterns built with **Java 21**, **Spring Boot**, **Spring Cloud**, **MongoDB**, **Netflix Eureka**, **OpenFeign**, **Spring Cloud Gateway**, **Spring Retry**, **Resilience4j**, and **OpenTelemetry + Zipkin**.
 
 ## Architecture
 
-| Service | Port | Responsibility |
+| Component | Port(s) | Responsibility |
 | --- | ---: | --- |
 | `eureka-server` | `8761` | Service registry and Eureka dashboard |
-| `ecom-api-gateway` | `9090` | Reactive Spring Cloud Gateway routing `/order/**` and `/inventory/**` via Eureka |
-| `ecom-order-service` | `8081` | Places orders and calls Inventory using OpenFeign, Spring Retry, and Resilience4j (Rate Limiter, Circuit Breaker, Time Limiter) |
+| `ecom-api-gateway` | `9090` | Reactive Spring Cloud Gateway (WebFlux) routing `/order/**` and `/inventory/**` via Eureka |
+| `ecom-order-service` | `8081` | Places orders, calls Inventory via OpenFeign, applies resilience patterns, exports OTLP traces |
 | `ecom-inventory-service` | `8082` | Inventory CRUD service backed by MongoDB |
 | MongoDB | `27017` | Persistence for inventory documents (`microservices/inventory`) |
+| OpenTelemetry Collector | `4317`, `4318` | Receives OTLP traces (gRPC/HTTP), batches, and exports to Zipkin |
+| Zipkin | `9411` | Distributed tracing UI and span storage |
 
 ```mermaid
 flowchart LR
@@ -22,41 +24,40 @@ flowchart LR
     Order -.->|Register / Fetch| Eureka
     Inventory -.->|Register / Fetch| Eureka
     Inventory --> Mongo[(MongoDB :27017)]
+    Order -->|"OTLP HTTP :4318"| Otel["OTel Collector :4317/:4318"]
+    Otel -->|"Zipkin v2 spans"| Zipkin["Zipkin :9411"]
 ```
 
-## What's New
+## Microservice Patterns Demonstrated
 
-- **Resilience4j Time Limiter (`ecom-order-service`)** *(currently active)*:
-  - Updated `InventoryService.getInventory(Long productId)` to return `CompletableFuture<Inventory>` using `CompletableFuture.supplyAsync(...)` and annotated it with `@TimeLimiter(name = "inventoryServiceTimeLimiter", fallbackMethod = "timeLimiterFallbackMethod")`.
-  - Updated `OrderService.placeOrder` to call `inventoryService.getInventory(productId).join()`.
-  - Added `timeLimiterFallbackMethod(Long productId, Throwable throwable)` returning a completed future with quantity `0`.
-  - Added Time Limiter properties (`timeout-duration=2s`, `cancel-running-future=true`).
-- **Resilience4j Circuit Breaker (`ecom-order-service`)** *(configured, currently commented out)*:
-  - Added `COUNT_BASED` circuit breaker configuration in `application.properties` (`sliding-window-size=6`, `minimum-number-of-calls=1`, `failure-rate-threshold=50`, `wait-duration-in-open-state=10s`, `permitted-number-of-calls-in-half-open-state=2`, auto-transition enabled, recording `RuntimeException`/`IOException`, ignoring `IllegalArgumentException`).
-- **Inventory Controller Restored (`ecom-inventory-service`)**: Removed the simulated `"Inventory Service is Down"` exception in `InventoryController.checkInventory` and restored `return inventoryService.checkStock(productId);`.
-- **Resilience4j Rate Limiter (`ecom-order-service`)** *(configured, currently commented out)*:
-  - Added `resilience4j-spring-boot4` (`2.4.0`), `spring-boot-starter-aspectj`, and `spring-boot-starter-actuator`.
-  - Configured limit: `2` requests per `10s` with `timeout-duration=0` under `inventoryService`.
-- **Order Service Cleanup**: Removed unused `RestTemplate` and `RestClient` fields from `OrderService`.
-- **API Gateway (`ecom-api-gateway`)**: Added Spring Cloud Gateway (WebFlux) on port `9090` with Eureka-backed load-balanced routes:
+- **Service Discovery (Netflix Eureka)** — `eureka-server` acts as the central registry; `ecom-api-gateway`, `ecom-order-service`, and `ecom-inventory-service` register using `prefer-ip-address=true` and discover each other dynamically.
+- **API Gateway (Spring Cloud Gateway WebFlux)** — Single entry point on port `9090` with load-balanced routes:
   - `/order/**` → `lb://ecom-order-service`
   - `/inventory/**` → `lb://ecom-inventory-service`
-- **Spring Retry in Order Service** *(currently commented out)*: Added `spring-retry` (`2.0.13`) and `aspectjweaver`, enabled `@EnableRetry` on `EcomOrderServiceApplication`, and configured `@Retryable(retryFor = RuntimeException.class, maxAttempts = 3, backoff = @Backoff(delay = 2000))`.
-- **Order Endpoint & Port Update**: Updated `OrderController` to `@PostMapping("/{productId}")` and moved `ecom-order-service` from port `8080` to `8081`.
-- **Eureka Client Configuration**: Explicitly configured `eureka.client.service-url.defaultZone=http://localhost:8761/eureka/` and `eureka.instance.prefer-ip-address=true` across both `ecom-order-service` and `ecom-inventory-service`.
+- **Inter-Service Communication (OpenFeign)** — Declarative REST client (`InventoryClient`) in `ecom-order-service` with full request/response logging and a custom `ErrorDecoder` + `GlobalExceptionHandler`.
+- **Resilience & Fault Tolerance (Spring Retry + Resilience4j)**:
+  - **Time Limiter** *(active)* — `@TimeLimiter(name = "inventoryServiceTimeLimiter", fallbackMethod = "timeLimiterFallbackMethod")` on `InventoryService.getInventory(Long productId)` returning `CompletableFuture<Inventory>`; `OrderService.placeOrder` awaits it via `.join()`.
+  - **Circuit Breaker** *(configured, commented out)* — `COUNT_BASED` window (`sliding-window-size=6`, `minimum-number-of-calls=1`, `failure-rate-threshold=50`, `wait-duration-in-open-state=10s`, `permitted-number-of-calls-in-half-open-state=2`, auto-transition enabled).
+  - **Rate Limiter** *(configured, commented out)* — `2` requests per `10s` with `timeout-duration=0` under instance `inventoryService`.
+  - **Spring Retry** *(configured, commented out)* — `@EnableRetry` enabled with `@Retryable(retryFor = RuntimeException.class, maxAttempts = 3, backoff = @Backoff(delay = 2000))`.
+- **Distributed Tracing & Observability (OpenTelemetry + Zipkin + Micrometer)**:
+  - Added `spring-boot-starter-opentelemetry` and `feign-micrometer` to `ecom-order-service`.
+  - Enabled 100% trace sampling (`management.tracing.sampling.probability=1.0`) and OpenFeign Micrometer instrumentation (`spring.cloud.openfeign.micrometer.enabled=true`).
+  - Configured OTLP HTTP export to `http://localhost:4318/v1/traces`.
+  - Provided Docker Compose stack (`otel-collector` + `zipkin`) exporting batched OTLP traces to `http://zipkin:9411/api/v2/spans`.
 
 > **Configuration Notes:**
-> - `@TimeLimiter` uses instance name `inventoryServiceTimeLimiter`, while `application.properties` configures `paymentService` (`resilience4j.timelimiter.instances.paymentService.*`). Rename one to match so the `2s` timeout applies instead of the `1s` default.
-> - The commented-out `@CircuitBreaker` uses `inventoryServiceCircuitBreaker` and `circuitBreakerfallbackMethod`, whereas `application.properties` configures `inventoryService`. Align the name and add the fallback method before enabling it.
+> - `@TimeLimiter` references instance `inventoryServiceTimeLimiter`, while `application.properties` configures `paymentService` (`resilience4j.timelimiter.instances.paymentService.*`). Align the names so the `2s` timeout applies instead of the `1s` default.
+> - The commented-out `@CircuitBreaker` references `inventoryServiceCircuitBreaker` and `circuitBreakerfallbackMethod`, while `application.properties` configures `inventoryService`. Align the name and add the fallback method before re-enabling.
 
 ## Versions
 
-| Module | Java | Spring Boot | Spring Cloud BOM | Extra |
+| Module | Java | Spring Boot | Spring Cloud BOM | Key Dependencies |
 | --- | ---: | ---: | ---: | --- |
-| `eureka-server` | 21 | 4.2.0 | 2026.0.0 | — |
-| `ecom-api-gateway` | 21 | 4.2.1 | 2026.0.1 | WebFlux Gateway |
-| `ecom-inventory-service` | 21 | 4.2.0 | 2026.0.0 | MongoDB, Lombok |
-| `ecom-order-service` | 21 | 4.0.0 | 2025.1.0 | OpenFeign, Spring Retry `2.0.13`, Resilience4j `2.4.0`, Actuator |
+| `eureka-server` | 21 | 4.2.0 | 2026.0.0 | Eureka Server |
+| `ecom-api-gateway` | 21 | 4.2.1 | 2026.0.1 | WebFlux Gateway, Eureka Client |
+| `ecom-inventory-service` | 21 | 4.2.0 | 2026.0.0 | Web MVC, MongoDB, Eureka Client, Lombok |
+| `ecom-order-service` | 21 | 4.0.0 | 2025.1.0 | Web MVC, OpenFeign, Eureka Client, Spring Retry `2.0.13`, Resilience4j `2.4.0`, Actuator, OpenTelemetry, Feign Micrometer |
 
 ## Repository Structure
 
@@ -68,7 +69,10 @@ microservices/
 ├── ecom-inventory-service/
 │   └── README.md
 └── ecom-order-service/
-    └── README.md
+    ├── README.md
+    └── src/main/java/com/microservices/ecomorderservice/observability/
+        ├── docker-compose.yml
+        └── otel-collector-config.yml
 ```
 
 ## API Endpoints
@@ -83,18 +87,29 @@ microservices/
 | `PUT` | `/inventory` | `ecom-inventory-service` | Update an existing product |
 | `DELETE` | `/inventory/{productId}` | `ecom-inventory-service` | Delete a product by ID |
 
-Direct service URLs are also available on `http://localhost:8081` (`ecom-order-service`) and `http://localhost:8082` (`ecom-inventory-service`).
+Direct service URLs: `http://localhost:8081` (`ecom-order-service`) and `http://localhost:8082` (`ecom-inventory-service`).
 
 ## Running Locally
 
 ### Prerequisites
 
-- JDK 21 (`JAVA_HOME` configured)
-- MongoDB running locally on `localhost:27017`
+- **JDK 21** (`JAVA_HOME` configured)
+- **MongoDB** running locally on `localhost:27017`
+- **Docker** (optional, required for the OpenTelemetry Collector + Zipkin tracing stack)
 
-### Startup Order
+### 1. Start Observability Stack (Optional)
 
-Start each service in its own terminal in the following order:
+```powershell
+cd ecom-order-service/src/main/java/com/microservices/ecomorderservice/observability
+docker compose up -d
+```
+
+- Zipkin UI: [http://localhost:9411](http://localhost:9411)
+- OTel Collector OTLP endpoints: `localhost:4317` (gRPC), `localhost:4318` (HTTP)
+
+### 2. Start Services (in order)
+
+Run each service in its own terminal (on macOS/Linux, use `./mvnw spring-boot:run`):
 
 1. **Eureka Server** (`:8761`)
    ```powershell
@@ -117,11 +132,9 @@ Start each service in its own terminal in the following order:
    .\mvnw.cmd spring-boot:run
    ```
 
-On macOS/Linux, use `./mvnw spring-boot:run`.
+Confirm `ECOM-API-GATEWAY`, `ECOM-INVENTORY-SERVICE`, and `ECOM-ORDER-SERVICE` are registered on the Eureka dashboard at [http://localhost:8761](http://localhost:8761).
 
-Once started, open the Eureka dashboard at [http://localhost:8761](http://localhost:8761) to confirm `ECOM-API-GATEWAY`, `ECOM-INVENTORY-SERVICE`, and `ECOM-ORDER-SERVICE` are registered.
-
-### Quick Test
+### 3. Quick Test
 
 ```powershell
 # Add inventory
@@ -130,3 +143,5 @@ curl.exe -X POST http://localhost:9090/inventory -H "Content-Type: application/j
 # Place an order through the API Gateway
 curl.exe -X POST http://localhost:9090/order/101
 ```
+
+Then open [http://localhost:9411](http://localhost:9411) and click **Run Query** to inspect the distributed trace for the order request.
